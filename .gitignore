@@ -1,0 +1,75 @@
+# ---- Lesson-specific --------------------------------------------------------
+# Slides (HTML source and PDF) are not part of the demo repository
+slides/
+
+# Sample videos are not committed
+videos/
+
+# ---- macOS ------------------------------------------------------------------
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# ---- VS Code ----------------------------------------------------------------
+.vscode/
+*.code-workspace
+
+# ---- Antigravity / AI agents ------------------------------------------------
+.antigravity/
+.agent/
+.agents/
+.gemini/
+
+# ---- JetBrains Rider --------------------------------------------------------
+.idea/
+*.iml
+*.sln.iml
+
+# ---- Visual Studio ----------------------------------------------------------
+.vs/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.rsuser
+*.VC.db
+*.VC.VC.opendb
+*.vsidx
+*.ncb
+*.aps
+_ReSharper*/
+*.DotSettings.user
+
+# ---- .NET build output ------------------------------------------------------
+bin/
+obj/
+[Dd]ebug/
+[Rr]elease/
+publish/
+*.dll
+*.pdb
+*.nupkg
+TestResults/
+.nuget/
+
+# ---- Node / React -----------------------------------------------------------
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# ---- Python -----------------------------------------------------------------
+__pycache__/
+*.pyc
+.venv/
+
+# ---- Logs, env, temp --------------------------------------------------------
+*.log
+.env
+.env.*
+!.env.example
+*.tmp
+*.swp
