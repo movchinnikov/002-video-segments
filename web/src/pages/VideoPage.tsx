@@ -65,7 +65,7 @@ export default function VideoPage({ id }: { id: string }) {
               <li key={label} className={done ? 'done' : ''}><span className="mark">{mark(done)}</span> {label}</li>
             ))}
           </ul>
-          {(failed || video.status === 'ready') && <button onClick={reprocess}>Reprocess</button>}
+          {(failed || video.status === 'ready') && <button onClick={reprocess}>Re-run X-CLIP + CLAP</button>}
         </section>
 
         <section className="card">
@@ -83,7 +83,7 @@ export default function VideoPage({ id }: { id: string }) {
                   <span className="val">{pct(c.score)}</span>
                 </div>
               ))}
-              <p className="muted small">Scores are relative to this list of 13 categories and sum to 100%. A segment is a score of 25% or more.</p>
+              <p className="muted small">Scores are relative to this list of 14 categories and sum to 100%. A segment is a score of 25% or more.</p>
             </>
           ) : (
             <p className="muted">{failed ? 'No scores: the analysis did not finish.' : 'Waiting for X-CLIP…'}</p>
@@ -101,6 +101,26 @@ export default function VideoPage({ id }: { id: string }) {
             ))}
           </ul>
           <p className="muted small">X-CLIP does not write text: these are the prompts from our list that match the frames best.</p>
+        </section>
+      )}
+
+      {video.analyzed && (
+        <section className="card">
+          <h2>What CLAP hears</h2>
+          {video.audioTags.length > 0 ? (
+            <>
+              {video.audioTags.map((a) => (
+                <div key={a.label} className="score">
+                  <span className="name">{a.label}</span>
+                  <div className="bar"><div style={{ width: pct(a.score) }} /></div>
+                  <span className="val">{pct(a.score)}</span>
+                </div>
+              ))}
+              <p className="muted small">CLAP matches the soundtrack (up to 3 windows of 10 s) against a list of sound descriptions. Top 5 shown.</p>
+            </>
+          ) : (
+            <p className="muted">No audible soundtrack in this video.</p>
+          )}
         </section>
       )}
 

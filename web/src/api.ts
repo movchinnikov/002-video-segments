@@ -3,6 +3,7 @@ export const UPLOAD_URL = import.meta.env.VITE_UPLOAD_URL as string;
 
 export type CategoryScore = { category: string; score: number };
 export type Caption = { prompt: string; category: string; score: number };
+export type AudioTag = { label: string; score: number };
 export type Rendition = { name: string; width: number; height: number; bandwidth: number };
 export type Related = { id: string; title: string; similarity: number };
 
@@ -24,6 +25,7 @@ export type Video = {
   categories: CategoryScore[];
   segments: CategoryScore[];
   captions: Caption[];
+  audioTags: AudioTag[];
   related: Related[];
 };
 
@@ -49,6 +51,7 @@ export const VIDEO_QUERY = `query($id: UUID!) { video(id: $id) {
   categories { category score }
   segments { category score }
   captions { prompt category score }
+  audioTags { label score }
   related { id title similarity } } }`;
 
 /** multipart upload straight to the videos service, with progress */

@@ -56,3 +56,12 @@ CREATE TABLE IF NOT EXISTS video_captions (
     score    real NOT NULL,
     PRIMARY KEY (video_id, rank)
 );
+
+-- CLAP zero-shot audio tags: what the soundtrack of the video sounds like
+CREATE TABLE IF NOT EXISTS video_audio_tags (
+    video_id uuid NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    rank     int  NOT NULL,
+    label    text NOT NULL,
+    score    real NOT NULL,
+    PRIMARY KEY (video_id, rank)
+);

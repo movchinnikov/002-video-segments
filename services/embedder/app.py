@@ -2,8 +2,10 @@
 
 POST /analyze  {videoId, bucket, key}  -> downloads the video from MinIO, samples 8 frames,
                stores a 512-d video embedding (pgvector) and the zero-shot category scores.
+               CLAP (laion/clap-htsat-unfused) tags the soundtrack: speech, music, laughter, ...
 """
 import os
+import subprocess
 import tempfile
 import threading
 import time
@@ -18,9 +20,13 @@ from botocore.config import Config
 from fastapi import FastAPI, HTTPException, Response
 from pgvector.psycopg import register_vector
 from pydantic import BaseModel
-from transformers import XCLIPModel, XCLIPProcessor
+from transformers import ClapModel, ClapProcessor, XCLIPModel, XCLIPProcessor
 
 MODEL_NAME = "microsoft/xclip-base-patch32"
+CLAP_NAME = "laion/clap-htsat-unfused"
+CLAP_RATE = 48000
+CLAP_WINDOW = 10 * CLAP_RATE   # CLAP listens to 10 s windows
+CLAP_WINDOWS = 3
 NUM_FRAMES = 8
 DATABASE_URL = os.environ["DATABASE_URL"]
 
@@ -38,8 +44,41 @@ CATEGORIES = {
     "dance": ["a dancer performing a hip-hop routine in a studio", "a couple dancing salsa or ballroom dance with synchronized steps", "a group of girls doing a choreographed dance in front of a camera", "a ballet dancer performing on stage in a tutu", "a dance battle in the street with breakdancers", "a person dancing to a trending TikTok challenge", "a girl dancing at home in the kitchen", "a woman dancing in an ordinary room, moving around and changing her moves", "a person freestyle dancing alone in a living room in front of a phone camera", "a girl dancing energetically with arms and hips moving to music", "a person dancing a funny viral dance at home", "a woman dancing in casual clothes with different dance moves in several places"],
     "expert blog": ["a man sitting at a desk talking to the camera and explaining a topic as an expert", "a person presenting charts and slides while giving professional advice", "a talking head with a microphone sharing analysis and tips in a home office", "a doctor or lawyer explaining something to the camera", "a teacher at a whiteboard giving a lecture", "an interview with an expert in a podcast studio"],
     "board games": ["friends sitting around a table playing a board game with cards and dice", "hands moving pieces on a chess board", "a close-up of a tabletop game with miniatures, tokens and a map", "a person rolling dice and moving a token in a board game", "players holding cards in a card game like poker or Uno", "unboxing a board game and laying out its components"],
+    "humor sketches": ["a comedy sketch where actors act out a funny scene", "a person pulling a funny face and joking at the camera", "a prank video with a surprised reaction", "a funny skit with exaggerated acting and a punchline", "people laughing hard at a joke", "a meme-style video with an absurd situation", "a parody of a movie scene played by friends", "a person playing two characters in a funny dialogue"],
     "music videos": ["a singer lip-syncing in a stylized cinematic music video with dramatic lighting", "a pop artist performing with backup dancers and quick camera cuts in a colorful set", "a rapper performing on a city street with slow motion shots and visual effects", "a band performing in an abandoned warehouse with moody lighting and smoke", "a singer in a surreal set with neon lights and costume changes", "a cinematic story scene intercut with a singer performing"],
 }
+# CLAP zero-shot audio tags: label shown in the UI -> text prompt for the audio-text similarity
+AUDIO_TAGS = {
+    "speech": "the sound of a person talking",
+    "voiceover": "a calm voice narrating over a video",
+    "laughter": "the sound of people laughing",
+    "applause": "the sound of applause and a cheering crowd",
+    "pop music": "pop music with vocals",
+    "electronic music": "electronic dance music with a strong beat",
+    "hip-hop": "hip-hop music with rap vocals and bass",
+    "rock music": "rock music with electric guitars and drums",
+    "classical music": "classical orchestral music",
+    "acoustic guitar": "the sound of an acoustic guitar",
+    "piano": "the sound of a piano",
+    "singing": "a person singing",
+    "ambient music": "calm ambient background music",
+    "nature sounds": "the sounds of nature, birds and wind",
+    "ocean waves": "the sound of ocean waves",
+    "water and rain": "the sound of running water or rain",
+    "city noise": "the noise of a busy city street with traffic",
+    "crowd": "the murmur of a crowd of people",
+    "cooking sounds": "the sound of cooking, sizzling and chopping",
+    "sports": "the sound of a sports game, whistles and cheering",
+    "engine": "the sound of an engine or a motorcycle",
+    "video game": "the sound of a video game with sound effects",
+    "comedic effects": "funny cartoon sound effects",
+    "dice and cards": "the sound of rolling dice and shuffling cards",
+    "typing": "the sound of typing on a keyboard",
+    "wind": "strong wind noise recorded by a microphone",
+    "silence": "silence",
+}
+AUDIO_LABELS = list(AUDIO_TAGS)
+
 PROMPTS = [(cat, p) for cat, prompts in CATEGORIES.items() for p in prompts]
 
 state: dict = {}
@@ -58,7 +97,16 @@ s3 = boto3.client(
 async def lifespan(_: FastAPI):
     state["processor"] = XCLIPProcessor.from_pretrained(MODEL_NAME)
     state["model"] = XCLIPModel.from_pretrained(MODEL_NAME).eval()
+    state["clap_processor"] = ClapProcessor.from_pretrained(CLAP_NAME)
+    state["clap"] = ClapModel.from_pretrained(CLAP_NAME).eval()
     with db() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS video_audio_tags (
+    video_id uuid NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    rank     int  NOT NULL,
+    label    text NOT NULL,
+    score    real NOT NULL,
+    PRIMARY KEY (video_id, rank)
+);""")
         conn.execute("""CREATE TABLE IF NOT EXISTS video_captions (
     video_id uuid NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
     rank     int  NOT NULL,
@@ -114,6 +162,31 @@ def sample_frames(path: str, n: int = NUM_FRAMES) -> list[np.ndarray]:
     return [cv2.cvtColor(f, cv2.COLOR_BGR2RGB) for f in frames]
 
 
+def load_audio(path: str) -> np.ndarray | None:
+    """The audio track as mono 48 kHz float32 (None when the video has no audible sound)."""
+    proc = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", str(CLAP_RATE), "-t", "120", "-f", "f32le", "-"],
+        capture_output=True)
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    audio = np.frombuffer(proc.stdout, dtype=np.float32)
+    return audio if audio.size >= CLAP_RATE // 2 and float(np.sqrt(np.mean(audio**2))) > 1e-4 else None
+
+
+def tag_audio(audio: np.ndarray) -> list[dict]:
+    """CLAP zero-shot: up to 3 windows of 10 s spread over the track, mean logits, softmax over the tags."""
+    n = min(CLAP_WINDOWS, max(1, audio.size // CLAP_WINDOW))
+    starts = np.linspace(0, max(audio.size - CLAP_WINDOW, 0), n).astype(int)
+    chunks = [audio[s:s + CLAP_WINDOW] for s in starts]
+    processor, model = state["clap_processor"], state["clap"]
+    inputs = processor(text=list(AUDIO_TAGS.values()), audios=chunks, sampling_rate=CLAP_RATE, return_tensors="pt", padding=True)
+    with infer_lock, torch.no_grad():
+        out = model(**inputs)
+    probs = torch.softmax(out.logits_per_audio.mean(dim=0), dim=0)
+    top = torch.topk(probs, k=5)
+    return [{"label": AUDIO_LABELS[i], "score": round(float(s), 4)} for s, i in zip(top.values.tolist(), top.indices.tolist())]
+
+
 class AnalyzeRequest(BaseModel):
     videoId: str
     bucket: str
@@ -142,6 +215,12 @@ def analyze(req: AnalyzeRequest):
             frames = sample_frames(path)
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
+        try:
+            audio = load_audio(path)
+            audio_tags = tag_audio(audio) if audio is not None else []
+        except Exception as e:   # the soundtrack is a bonus: never fail the whole analysis because of it
+            print(f"CLAP failed: {e}", flush=True)
+            audio_tags = []
 
     processor, model = state["processor"], state["model"]
     # tokenizer and image processor are called directly: XCLIPProcessor(videos=...) silently drops the frames in recent transformers versions
@@ -173,6 +252,9 @@ def analyze(req: AnalyzeRequest):
         for cat, score in zip(cats, scores):
             conn.execute("INSERT INTO video_categories (video_id, category, score) VALUES (%s, %s, %s)", (req.videoId, cat, score))
 
+        conn.execute("DELETE FROM video_audio_tags WHERE video_id = %s", (req.videoId,))
+        for rank, a in enumerate(audio_tags):
+            conn.execute("INSERT INTO video_audio_tags (video_id, rank, label, score) VALUES (%s, %s, %s, %s)", (req.videoId, rank, a["label"], a["score"]))
         conn.execute("DELETE FROM video_captions WHERE video_id = %s", (req.videoId,))
         for rank, c in enumerate(captions):
             conn.execute("INSERT INTO video_captions (video_id, rank, prompt, category, score) VALUES (%s, %s, %s, %s, %s)",
@@ -181,6 +263,7 @@ def analyze(req: AnalyzeRequest):
     return {
         "videoId": req.videoId,
         "captions": captions,
+        "audioTags": audio_tags,
         "model": MODEL_NAME,
         "seconds": round(time.time() - started, 2),
         "categories": sorted(({"category": c, "score": round(s, 4)} for c, s in zip(cats, scores)), key=lambda x: -x["score"]),
@@ -202,6 +285,13 @@ def get_captions(video_id: str):
     with db() as conn:
         rows = conn.execute("SELECT prompt, category, score FROM video_captions WHERE video_id = %s ORDER BY rank", (video_id,)).fetchall()
     return [{"prompt": p, "category": c, "score": round(float(s), 4)} for p, c, s in rows]
+
+
+@app.get("/videos/{video_id}/audio")
+def get_audio(video_id: str):
+    with db() as conn:
+        rows = conn.execute("SELECT label, score FROM video_audio_tags WHERE video_id = %s ORDER BY rank", (video_id,)).fetchall()
+    return [{"label": l, "score": round(float(s), 4)} for l, s in rows]
 
 
 @app.get("/videos/{video_id}/categories")
